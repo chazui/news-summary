@@ -136,9 +136,13 @@ def export_news_json(df_news: pd.DataFrame):
 
 RSS_feed_urls = { 'tech' :['https://feeds.bloomberg.com/technology/news.rss','https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml'],
                 'geopolitics':['https://feeds.bloomberg.com/politics/news.rss','https://rss.nytimes.com/services/xml/rss/nyt/Politics.xml','https://rss.nytimes.com/services/xml/rss/nyt/World.xml'],
-                'trade':['https://feeds.bloomberg.com/markets/news.rss','https://feeds.bloomberg.com/crypto/news.rss','https://feeds.bloomberg.com/industries/news.rss'],
+                'trade':['https://feeds.bloomberg.com/markets/news.rss','https://feeds.bloomberg.com/crypto/news.rss','https://feeds.bloomberg.com/industries/news.rss',
+                         'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=15839135','https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=19836768',
+                         'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000101',
+                         'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10001147','https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664'],
                 'economy': [
-                'https://feeds.bloomberg.com/economics/news.rss','https://feeds.bloomberg.com/wealth/news.rss','https://rss.nytimes.com/services/xml/rss/nyt/Economy.xml'
+                'https://feeds.bloomberg.com/economics/news.rss','https://feeds.bloomberg.com/wealth/news.rss','https://rss.nytimes.com/services/xml/rss/nyt/Economy.xml',
+                'https://feeds.content.dowjones.io/public/rss/mw_realtimeheadlines',
                 ]
                 }
 

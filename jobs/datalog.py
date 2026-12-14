@@ -26,6 +26,7 @@ def get_news_log_ID(news_log=None):
     date_str = today.strftime('%m%d%Y')
 
     def save_new_id(id_string):
+        os.makedirs(os.path.dirname(filename), exist_ok=True)
         with open(filename, 'w') as f:
             json.dump({'newsID': id_string}, f)
         return id_string
@@ -74,5 +75,6 @@ def log_news(news_json, filename="sys_logs/news_logs.jsonl"):
         "data": json.loads(news_json)
     }
 
+    os.makedirs(os.path.dirname(filename) or ".", exist_ok=True)
     with open(filename, 'a', encoding='utf-8') as f:
         f.write(json.dumps(entry, separators=(',', ':')) + '\n')

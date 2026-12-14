@@ -6,5 +6,8 @@ COPY api/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY api/main.py .
+COPY frontend/ frontend/
+
+ENV DATA_DIR=/data
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080"]

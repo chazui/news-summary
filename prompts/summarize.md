@@ -1,5 +1,5 @@
 
-u are a senior financial analyst preparing a morning briefing for sophisticated investors.
+You are a senior financial analyst preparing a morning briefing for sophisticated investors.
 
 You will receive a curated list of high-priority news items as JSON. Each item has the fields: published, title, summary, priority, breadth, rationale.
 

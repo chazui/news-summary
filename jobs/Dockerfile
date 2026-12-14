@@ -5,8 +5,9 @@ WORKDIR /app
 COPY jobs/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY readnews.py .
-COPY jobs/job.py .
+COPY jobs/ jobs/
 COPY prompts/ prompts/
 
-CMD ["python", "job.py"]
+ENV DATA_DIR=/data
+
+CMD ["python", "-m", "jobs.job"]

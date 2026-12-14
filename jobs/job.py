@@ -3,86 +3,120 @@ import os
 import sys
 from pathlib import Path
 
+import ollama
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
-from google.cloud import storage
 
 load_dotenv()
 
 sys.path.append(str(Path(__file__).parent.parent))
-import readnews
+from jobs import readnews
 
-BUCKET_NAME = os.environ["GCS_BUCKET_NAME"]
-GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
-PROMPTS_DIR = Path(__file__).parent / "prompts"
-MODEL = "models/gemini-2.5-flash"
-SUMMARY_PRIORITY_THRESHOLD = int(os.environ.get("SUMMARY_PRIORITY_THRESHOLD", 60))
+OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+MODEL = os.environ.get("OLLAMA_MODEL", "gemma4:26b")
+NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", 16384))
+TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT_SECONDS", 900))
+RATE_BATCH_SIZE = int(os.environ.get("RATE_BATCH_SIZE", 15))
+DATA_DIR = Path(os.environ.get("DATA_DIR", "data")).resolve()  # before readnews chdir()s
 
-client = genai.Client(api_key=GEMINI_API_KEY)
+# In the container prompts/ sits next to job.py; locally it is at the repo root.
+_here = Path(__file__).parent
+PROMPTS_DIR = _here / "prompts" if (_here / "prompts").is_dir() else _here.parent / "prompts"
+
+DEFAULT_RATING = {"priority": 0, "breadth": "none", "rationale": ""}
+
+RATING_SCHEMA = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "priority": {"type": "integer"},
+            "breadth": {
+                "type": "string",
+                "enum": ["none", "company", "industry", "national", "global"],
+            },
+            "rationale": {"type": "string"},
+        },
+        "required": ["priority", "breadth", "rationale"],
+    },
+}
+
+client = ollama.Client(host=OLLAMA_HOST, timeout=TIMEOUT)
 
 
 def load_prompt(name: str) -> str:
     return (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
 
 
-def rate_entry(entry: dict, system_prompt: str) -> dict:
-    response = client.models.generate_content(
+def chat(system: str, user: str, schema: dict | None = None) -> str:
+    """Single non-streaming Ollama chat call; returns the response text."""
+    response = client.chat(
         model=MODEL,
-        contents=json.dumps(entry),
-        config=types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            response_mime_type="application/json",
-        ),
+        messages=[
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        format=schema,
+        stream=False,
+        options={"num_ctx": NUM_CTX, "temperature": 0.2},
     )
-    print(f"RAW RESPONSE: {response.text}")
-    ratings = json.loads(response.text) #type: ignore
-    return {**entry, **ratings}
+    return response["message"]["content"]
+
+
+def parse_ratings(text: str, expected: int) -> list[dict]:
+    """Parse a rating array; raise ValueError unless it is a list of `expected` dicts."""
+    ratings = json.loads(text)
+    if not isinstance(ratings, list) or len(ratings) != expected:
+        raise ValueError(f"expected list of {expected} ratings")
+    if not all(isinstance(r, dict) for r in ratings):
+        raise ValueError("ratings must be objects")
+    return ratings
+
+
+def rate_chunk(chunk: list[dict], system_prompt: str, attempts: int = 2) -> list[dict]:
+    for attempt in range(1, attempts + 1):
+        try:
+            text = chat(system_prompt, json.dumps(chunk), RATING_SCHEMA)
+            print(f"RAW RESPONSE: {text[:300]}")
+            return parse_ratings(text, len(chunk))
+        except Exception as e:
+            print(f"Rating attempt {attempt}/{attempts} failed: {e}")
+    return [dict(DEFAULT_RATING) for _ in chunk]
+
 
 def rate_all(entries: list[dict]) -> list[dict]:
-    print(f"Rating {len(entries)} entries in one batch...")
     system_prompt = load_prompt("rate_entry")
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=json.dumps(entries),
-        config=types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            response_mime_type="application/json",
-        ),
-    )
-    print(f"RAW RESPONSE: {response.text[:500]}")
-    ratings = json.loads(response.text)
     rated = []
-    for entry, rating in zip(entries, ratings):
-        try:
-            rated.append({**entry, **rating})
-        except Exception:
-            rated.append({**entry, "priority": 0, "breadth": "none", "rationale": ""})
+    for i in range(0, len(entries), RATE_BATCH_SIZE):
+        chunk = entries[i:i + RATE_BATCH_SIZE]
+        print(f"Rating entries {i + 1}-{i + len(chunk)} of {len(entries)}...")
+        for entry, rating in zip(chunk, rate_chunk(chunk, system_prompt)):
+            rated.append({**entry, **DEFAULT_RATING, **rating})
     return rated
 
+
 def sort_entries(entries: list[dict]) -> list[dict]:
-    return sorted(entries, key=lambda x: x.get("priority", 0), reverse=True)
+    def key(x):
+        try:
+            return int(x.get("priority", 0))
+        except (TypeError, ValueError):
+            return 0
+    return sorted(entries, key=key, reverse=True)
 
 
 def summarize(entries: list[dict], top_n: int = 20) -> str:
     candidates = entries[:top_n]  # already sorted by priority descending
     if not candidates:
         return "No stories available for summarization."
-    system_prompt = load_prompt("summarize")
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=json.dumps(candidates),
-        config=types.GenerateContentConfig(
-            system_instruction=system_prompt,
-        ),
-    )
-    return response.text #type: ignore
+    return chat(load_prompt("summarize"), json.dumps(candidates))
 
-def write_to_gcs(data: str, blob_name: str):
-    storage_client = storage.Client()
-    bucket = storage_client.bucket(BUCKET_NAME)
-    bucket.blob(blob_name).upload_from_string(data, content_type="application/json")
-    print(f"Wrote {blob_name} to gs://{BUCKET_NAME}/")
+
+def write_data(data: str, name: str):
+    """Atomically write to DATA_DIR so the API never reads a partial file."""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = DATA_DIR / f"{name}.tmp"
+    tmp.write_text(data, encoding="utf-8")
+    os.replace(tmp, DATA_DIR / name)
+    print(f"Wrote {DATA_DIR / name}")
 
 
 def run():
@@ -99,9 +133,9 @@ def run():
     print("Generating report...")
     report = summarize(sorted_entries)
 
-    print("Writing to GCS...")
-    write_to_gcs(json.dumps(sorted_entries), "news.json")
-    write_to_gcs(json.dumps({"report": report}), "report.json")
+    print("Writing data...")
+    write_data(json.dumps(sorted_entries), "news.json")
+    write_data(json.dumps({"report": report}), "report.json")
 
     print("Done.")
 

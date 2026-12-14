@@ -1,5 +1,4 @@
 feedparser
 pandas
-google-cloud-storage
-google-genai
+ollama
 python-dotenv

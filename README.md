@@ -68,4 +68,4 @@ uvicorn main:app --app-dir api --reload --port 8080
 ## Notes
 
 - If the model returns malformed or wrong-length ratings for a batch, that batch is retried once and then given default ratings (priority 0) rather than failing the job.
-- `jobs/readnews.py` logs each fetch to `sys_logs/news_logs.jsonl` and tracks `sys_variables/current_newsID.json`; compose mounts both from the repo directory so they persist.
+- `jobs/readnews.py` logs each fetch to `data/news_logs.jsonl` and tracks `data/current_newsID.json` (alongside the API JSON files).

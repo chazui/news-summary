@@ -23,5 +23,3 @@ services:
       OLLAMA_HOST: ${OLLAMA_HOST:-http://localhost:11434}
     volumes:
       - ./data:/data
-      - ./sys_logs:/app/jobs/sys_logs
-      - ./sys_variables:/app/jobs/sys_variables

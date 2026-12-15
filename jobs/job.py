@@ -16,7 +16,7 @@ MODEL = os.environ.get("OLLAMA_MODEL", "gemma4:26b")
 NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", 16384))
 TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT_SECONDS", 900))
 RATE_BATCH_SIZE = int(os.environ.get("RATE_BATCH_SIZE", 15))
-DATA_DIR = Path(os.environ.get("DATA_DIR", "data")).resolve()  # before readnews chdir()s
+DATA_DIR = Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parent.parent / "data")
 
 # In the container prompts/ sits next to job.py; locally it is at the repo root.
 _here = Path(__file__).parent

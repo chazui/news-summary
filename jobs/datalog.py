@@ -1,6 +1,10 @@
 import json
 import os
 from datetime import datetime
+from pathlib import Path
+
+# Anchored to the repo root: readnews.py chdir()s to jobs/ before importing this.
+DATA_DIR = Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parent.parent / "data")
 
 def count_jsonl_lines(filepath):
     """Returns the number of lines in a file."""
@@ -21,12 +25,12 @@ def get_news_log_ID(news_log=None):
     if news_log is not None:
         return news_log.get('newsID')
 
-    filename = 'sys_variables/current_newsID.json'
+    filename = DATA_DIR / 'current_newsID.json'
     today = datetime.now()
     date_str = today.strftime('%m%d%Y')
 
     def save_new_id(id_string):
-        os.makedirs(os.path.dirname(filename), exist_ok=True)
+        os.makedirs(filename.parent, exist_ok=True)
         with open(filename, 'w') as f:
             json.dump({'newsID': id_string}, f)
         return id_string
@@ -62,7 +66,7 @@ def get_news_log_ID(news_log=None):
     except ValueError:
         return save_new_id(f"{date_str}_0000")
 
-def log_news(news_json, filename="sys_logs/news_logs.jsonl"):
+def log_news(news_json, filename=DATA_DIR / "news_logs.jsonl"):
     """
     Appends a news snapshot to a JSON Lines file.
     news_json is the raw JSON string produced by readnews.export_news_json().
@@ -75,6 +79,6 @@ def log_news(news_json, filename="sys_logs/news_logs.jsonl"):
         "data": json.loads(news_json)
     }
 
-    os.makedirs(os.path.dirname(filename) or ".", exist_ok=True)
+    os.makedirs(Path(filename).parent, exist_ok=True)
     with open(filename, 'a', encoding='utf-8') as f:
         f.write(json.dumps(entry, separators=(',', ':')) + '\n')

@@ -8,18 +8,3 @@ services:
     volumes:
       - ./data:/data:ro
     restart: unless-stopped
-
-  # On demand / from cron: docker compose run --rm job
-  job:
-    build:
-      context: .
-      dockerfile: jobs/Dockerfile
-    profiles: ["job"]
-    env_file:
-      - path: .env
-        required: false
-    network_mode: host  # reach Ollama on the host's localhost
-    environment:
-      OLLAMA_HOST: ${OLLAMA_HOST:-http://localhost:11434}
-    volumes:
-      - ./data:/data

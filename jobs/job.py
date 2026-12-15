@@ -47,19 +47,17 @@ def load_prompt(name: str) -> str:
     return (PROMPTS_DIR / f"{name}.md").read_text(encoding="utf-8")
 
 
-def chat(system: str, user: str, schema: dict | None = None) -> str:
-    """Single non-streaming Ollama chat call; returns the response text."""
-    response = client.chat(
+def generate(system: str, user: str, schema: dict | None = None) -> str:
+    """Single non-streaming Ollama generate call; returns the response text."""
+    response = client.generate(
         model=MODEL,
-        messages=[
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
+        system=system,
+        prompt=user,
         format=schema,
         stream=False,
         options={"num_ctx": NUM_CTX, "temperature": 0.2},
     )
-    return response["message"]["content"]
+    return response["response"]
 
 
 def parse_ratings(text: str, expected: int) -> list[dict]:
@@ -75,7 +73,7 @@ def parse_ratings(text: str, expected: int) -> list[dict]:
 def rate_chunk(chunk: list[dict], system_prompt: str, attempts: int = 2) -> list[dict]:
     for attempt in range(1, attempts + 1):
         try:
-            text = chat(system_prompt, json.dumps(chunk), RATING_SCHEMA)
+            text = generate(system_prompt, json.dumps(chunk), RATING_SCHEMA)
             print(f"RAW RESPONSE: {text[:300]}")
             return parse_ratings(text, len(chunk))
         except Exception as e:
@@ -107,7 +105,7 @@ def summarize(entries: list[dict], top_n: int = 20) -> str:
     candidates = entries[:top_n]  # already sorted by priority descending
     if not candidates:
         return "No stories available for summarization."
-    return chat(load_prompt("summarize"), json.dumps(candidates))
+    return generate(load_prompt("summarize"), json.dumps(candidates))
 
 
 def write_data(data: str, name: str):

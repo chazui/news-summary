@@ -1,12 +1,12 @@
 # NewsSummary
 
-News aggregation and analysis application. Fetches RSS feeds (Bloomberg, NYT, CNBC, MarketWatch), rates each story using a local Ollama model (`gemma4:26b`), generates a market report, and serves results through a FastAPI app that also hosts the web page. Runs in Docker on your LAN.
+News aggregation and analysis application. Fetches RSS feeds (Bloomberg, NYT, CNBC, MarketWatch), rates each story using a local Ollama model (`gemma4:26b`), generates a market report, and serves results through a FastAPI app that also hosts the web page. The job runs on the host (cron); the API runs in Docker on your LAN.
 
 ## Components
 
 - **Job** (`jobs/`) — fetches RSS feeds, rates stories in batches via Ollama, sorts by priority, generates a market report, writes `news.json` and `report.json` to `./data`.
 - **API** (`api/`) — FastAPI. Serves `/` (the page in `frontend/`), `/v1/news`, `/v1/report`, `/v1/health`, reading from `./data`.
-- **Prompts** (`prompts/`) — Markdown system prompts (`rate_entry.md`, `summarize.md`). Baked into the job image, so rebuild after editing.
+- **Prompts** (`prompts/`) — Markdown system prompts (`rate_entry.md`, `summarize.md`). Read from disk on each job run.
 
 ## Configuration
 
@@ -19,50 +19,63 @@ Copy `.env.example` to `.env` (used by the job):
 | `OLLAMA_NUM_CTX`         | `16384`                  | Context window (Ollama's default of 4096 truncates)|
 | `OLLAMA_TIMEOUT_SECONDS` | `900`                    | Per-request timeout                                |
 | `RATE_BATCH_SIZE`        | `15`                     | Stories rated per model call                       |
-| `DATA_DIR`               | `data`                   | Where JSON output is written (`/data` in Docker)   |
+| `DATA_DIR`               | `<repo>/data`            | Where job output and logs are written              |
 
 ## Ollama server
 
-Ollama runs on the same server as the web app and cron job:
+Ollama runs on the same server as the job:
 
 ```bash
 ollama pull gemma4:26b
-# The job container uses host networking, so Ollama's default
-# 127.0.0.1:11434 binding is enough.
-ollama serve
+ollama serve   # default 127.0.0.1:11434 is what the job uses
 ```
 
-## Running with Docker
+## Setup
+
+The job runs directly on the host in a project-local conda env (`./.conda`, gitignored), so create it on the server once:
+
+```bash
+conda create -y -p ./.conda python=3.12
+./.conda/bin/pip install -r jobs/requirements.txt
+```
+
+Run the job (from the repo root) to populate `data/`:
+
+```bash
+./.conda/bin/python -m jobs.job
+```
+
+The web page and API run in Docker:
 
 ```bash
 docker compose up -d --build api      # web page + API on port 8080
-docker compose run --rm --build job   # fetch, rate, summarize (run once to populate data)
 ```
 
 Then open `http://<server-ip>:8080` from any machine on the LAN. Allow inbound TCP 8080 in the server's firewall if needed.
 
 ### Scheduling
 
-Use host cron (set the host timezone to America/Chicago to match the old schedule), hourly 06:00–19:00:
+Use host cron (set the host timezone to America/Chicago to match the old schedule), hourly 06:00-19:00:
 
 ```cron
-0 6-19 * * * cd /path/to/NewsSummary && docker compose run --rm job >> job.log 2>&1
+0 6-19 * * * cd /path/to/NewsSummary && ./.conda/bin/python -m jobs.job >> job.log 2>&1
 ```
 
 ## Updating
 
 ```bash
 git pull
-docker compose up -d --build api
-docker compose build job
+docker compose up -d --build api   # only needed if api/ or frontend/ changed
 ```
 
-## Local development (no Docker)
+The job picks up code and prompt changes on its next run; no rebuild.
+
+## Local development
 
 ```bash
-pip install -r jobs/requirements.txt -r api/requirements.txt
-python -m jobs.job
-uvicorn main:app --app-dir api --reload --port 8080
+./.conda/bin/pip install -r jobs/requirements.txt -r api/requirements.txt
+./.conda/bin/python -m jobs.job
+./.conda/bin/uvicorn main:app --app-dir api --reload --port 8080
 ```
 
 ## Notes

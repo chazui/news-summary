@@ -19,6 +19,7 @@ Copy `.env.example` to `.env` (used by the job):
 | `OLLAMA_NUM_CTX`         | `16384`                  | Context window (Ollama's default of 4096 truncates)|
 | `OLLAMA_TIMEOUT_SECONDS` | `900`                    | Per-request timeout                                |
 | `RATE_BATCH_SIZE`        | `15`                     | Stories rated per model call                       |
+| `RATE_RETRIES`           | `4`                      | Retries per rating batch after a failed attempt    |
 | `DATA_DIR`               | `<repo>/data`            | Where job output and logs are written              |
 
 ## Ollama server
@@ -80,5 +81,5 @@ The job picks up code and prompt changes on its next run; no rebuild.
 
 ## Notes
 
-- If the model returns malformed or wrong-length ratings for a batch, that batch is retried once and then given default ratings (priority 0) rather than failing the job.
+- If the model returns malformed or wrong-length ratings for a batch, that batch is retried up to `RATE_RETRIES` times and then given default ratings (priority 0) rather than failing the job.
 - `jobs/readnews.py` logs each fetch to `data/news_logs.jsonl` and tracks `data/current_newsID.json` (alongside the API JSON files).

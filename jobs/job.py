@@ -16,6 +16,7 @@ MODEL = os.environ.get("OLLAMA_MODEL", "gemma4:26b")
 NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", 16384))
 TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT_SECONDS", 900))
 RATE_BATCH_SIZE = int(os.environ.get("RATE_BATCH_SIZE", 15))
+RATE_RETRIES = int(os.environ.get("RATE_RETRIES", 4))  # retries after the first attempt
 DATA_DIR = Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parent.parent / "data")
 
 # In the container prompts/ sits next to job.py; locally it is at the repo root.
@@ -55,6 +56,7 @@ def generate(system: str, user: str, schema: dict | None = None) -> str:
         prompt=user,
         format=schema,
         stream=False,
+        think=False,
         options={"num_ctx": NUM_CTX, "temperature": 0.2},
     )
     return response["response"]
@@ -70,7 +72,8 @@ def parse_ratings(text: str, expected: int) -> list[dict]:
     return ratings
 
 
-def rate_chunk(chunk: list[dict], system_prompt: str, attempts: int = 2) -> list[dict]:
+def rate_chunk(chunk: list[dict], system_prompt: str, retries: int = RATE_RETRIES) -> list[dict]:
+    attempts = retries + 1
     for attempt in range(1, attempts + 1):
         try:
             text = generate(system_prompt, json.dumps(chunk), RATING_SCHEMA)

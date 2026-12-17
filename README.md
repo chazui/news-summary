@@ -96,5 +96,6 @@ Re-run rating, grouping and the report on a saved `news.json` to compare prompt 
 
 - Each rating must repeat the id and title of its story, because the model sometimes returns a batch in a different order. Ratings that are invalid or don't match their story are retried up to `RATE_RETRIES` times; only stories still unrated then get default ratings (priority 0).
 - The report uses at most 2 stories per topic. On weekdays, up to 4 of its 20 places are held for stories about actual price moves. These limits are constants at the top of `jobs/job.py`.
+- Stories older than 14 hours are dropped Tuesday to Saturday, and older than 48 hours on Sunday and Monday (US Eastern days). Both are constants in `jobs/readnews.py`.
 - The report adapts to the US trading day (weekend, premarket, open, after the close). Market holidays are not detected.
 - `jobs/readnews.py` logs each fetch to `data/news_logs.jsonl` and tracks `data/current_newsID.json` (alongside the API JSON files).

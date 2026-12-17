@@ -7,6 +7,7 @@ import re
 import time
 import unicodedata
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 import pandas as pd
 import jobs.datalog as datalog
 
@@ -51,6 +52,17 @@ def _normalize_published(entry):
         return time.strftime(_PUBLISHED_FMT, parsed)
     return entry.get('published', '')
 
+# Stories older than this are dropped. Sunday and Monday look back 48 hours so
+# Friday's and the weekend's stories are still seen; other days look back 14.
+_EASTERN = ZoneInfo('America/New_York')
+_WINDOW_HOURS_SUN_MON = 48
+_WINDOW_HOURS_TUE_SAT = 14
+
+def story_window_hours(now=None):
+    """Hours of stories to keep, by the day of the week in US Eastern time."""
+    now = now or datetime.now(timezone.utc)
+    return _WINDOW_HOURS_SUN_MON if now.astimezone(_EASTERN).weekday() in (6, 0) else _WINDOW_HOURS_TUE_SAT
+
 #pd.set_option('display.width', None)
 #pd.set_option('display.max_colwidth', None)
 #pd.set_option('display.max_rows', None)
@@ -78,18 +90,21 @@ def get_RSS_feed(feed_url, category=None):
     feed = feed.reindex(columns=key_list)
     return feed
 
-def combine_RSS_df(url_dict):
+def combine_RSS_df(url_dict, now=None):
     frames = [get_RSS_feed(url, category=category)
               for category, urls in url_dict.items()
               for url in urls]
     concat_feed = pd.concat(frames, ignore_index=True)
     concat_feed = concat_feed.fillna('').astype(str).apply(lambda x: x.str.strip())
     final_feed = concat_feed.drop_duplicates(subset=['title'])
-    final_feed = final_feed[final_feed.apply(filterRecentRSSEntries, axis=1, hour_amt=48)]
+    now = now or datetime.now(timezone.utc)
+    hours = story_window_hours(now)
+    final_feed = final_feed[final_feed.apply(filterRecentRSSEntries, axis=1, hour_amt=hours, now=now)]
+    print(f"Kept {len(final_feed)} stories from the last {hours} hours")
     return final_feed
 
-def filterRecentRSSEntries(entry,hour_amt=1):
-    current_datetime = datetime.now(timezone.utc)
+def filterRecentRSSEntries(entry,hour_amt=1,now=None):
+    current_datetime = now or datetime.now(timezone.utc)
     entry_datetime = _parse_published(entry)
     td = current_datetime - entry_datetime
     max_entry_age = timedelta(hours=hour_amt)

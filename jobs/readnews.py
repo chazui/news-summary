@@ -134,17 +134,34 @@ def export_news_json(df_news: pd.DataFrame):
     news_dict = _clean_news_data(df_news.to_dict(orient='records'))
     return json.dumps(news_dict)
 
-RSS_feed_urls = { 'tech' :['https://feeds.bloomberg.com/technology/news.rss','https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml'],
-                'geopolitics':['https://feeds.bloomberg.com/politics/news.rss','https://rss.nytimes.com/services/xml/rss/nyt/Politics.xml','https://rss.nytimes.com/services/xml/rss/nyt/World.xml'],
-                'trade':['https://feeds.bloomberg.com/markets/news.rss','https://feeds.bloomberg.com/crypto/news.rss','https://feeds.bloomberg.com/industries/news.rss',
-                         'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=15839135','https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=19836768',
-                         'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000101',
-                         'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10001147','https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664'],
-                'economy': [
-                'https://feeds.bloomberg.com/economics/news.rss','https://feeds.bloomberg.com/wealth/news.rss','https://rss.nytimes.com/services/xml/rss/nyt/Economy.xml',
-                'https://feeds.content.dowjones.io/public/rss/mw_realtimeheadlines',
-                ]
-                }
+# Chosen from a feed review on 17 Dec 2026 (research/rss_feed_research.md):
+# more stories that report market moves, fewer from one publisher or subject.
+_CNBC = 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id='
+_DOW_JONES = 'https://feeds.content.dowjones.io/public/rss/'
+
+RSS_feed_urls = {
+    'markets': [
+        _DOW_JONES + 'RSSMarketsMain',  # WSJ Markets: index moves with figures
+        _DOW_JONES + 'mw_topstories',   # MarketWatch Top Stories: large-stock moves
+        'https://feeds.bloomberg.com/markets/news.rss',
+    ],
+    'tech': [
+        'https://feeds.bloomberg.com/technology/news.rss',
+    ],
+    'geopolitics': [
+        'https://rss.nytimes.com/services/xml/rss/nyt/World.xml',
+    ],
+    'trade': [
+        _CNBC + '15839135',  # Earnings
+        _CNBC + '10000664',  # Finance
+    ],
+    'economy': [
+        'https://feeds.bloomberg.com/economics/news.rss',
+        'https://rss.nytimes.com/services/xml/rss/nyt/Economy.xml',
+        'https://apps.bea.gov/rss/rss.xml',  # official releases; a few a week
+    ],
+}
+
 
 def run(urls=RSS_feed_urls):
     df_news = combine_RSS_df(urls)

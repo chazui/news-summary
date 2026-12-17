@@ -1,6 +1,8 @@
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
@@ -12,6 +14,11 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", "data"))
 FRONTEND_DIR = Path(os.environ.get("FRONTEND_DIR", Path(__file__).parent / "frontend"))
 if not FRONTEND_DIR.is_dir():  # running from the repo checkout
     FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+# Stored timestamps are GMT; stories are displayed in US Eastern (EST/EDT).
+PUBLISHED_FMT = "%a, %d %b %Y %H:%M:%S GMT"
+DISPLAY_FMT = "%a, %d %b %Y %H:%M:%S %Z"
+DISPLAY_TZ = ZoneInfo("America/New_York")
 
 app = FastAPI()
 
@@ -32,9 +39,20 @@ def read_data(name: str):
     return cached[1]
 
 
+def to_eastern(published: str) -> str:
+    """Convert a stored GMT timestamp to Eastern; return it as is if unparseable."""
+    try:
+        parsed = datetime.strptime(published, PUBLISHED_FMT)
+    except (TypeError, ValueError):
+        return published
+    return parsed.replace(tzinfo=timezone.utc).astimezone(DISPLAY_TZ).strftime(DISPLAY_FMT)
+
+
 @app.get("/v1/news")
 def get_news():
-    data = read_data("news.json")
+    # Build new dicts: read_data returns the cached objects, which must stay in GMT.
+    data = [{**story, "published": to_eastern(story.get("published", ""))}
+            for story in read_data("news.json")]
     return {"status": "ok", "count": len(data), "data": data}
 
 

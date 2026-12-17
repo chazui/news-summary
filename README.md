@@ -4,9 +4,9 @@ News aggregation and analysis application. Fetches RSS feeds (Bloomberg, NYT, CN
 
 ## Components
 
-- **Job** (`jobs/`) — fetches RSS feeds, rates stories in batches via Ollama, sorts by priority, generates a market report, writes `news.json` and `report.json` to `./data`.
+- **Job** (`jobs/`) — fetches RSS feeds, rates stories in batches via Ollama, sorts by priority, groups the top stories by topic, picks 20 for a market report, writes `news.json` and `report.json` to `./data`.
 - **API** (`api/`) — FastAPI. Serves `/` (the page in `frontend/`), `/v1/news`, `/v1/report`, `/v1/health`, reading from `./data`.
-- **Prompts** (`prompts/`) — Markdown system prompts (`rate_entry.md`, `summarize.md`). Read from disk on each job run.
+- **Prompts** (`prompts/`) — Markdown system prompts (`rate_entry.md`, `group_stories.md`, `summarize.md`). Read from disk on each job run.
 
 ## Configuration
 
@@ -19,7 +19,7 @@ Copy `.env.example` to `.env` (used by the job):
 | `OLLAMA_NUM_CTX`         | `16384`                  | Context window (Ollama's default of 4096 truncates)|
 | `OLLAMA_TIMEOUT_SECONDS` | `900`                    | Per-request timeout                                |
 | `RATE_BATCH_SIZE`        | `15`                     | Stories rated per model call                       |
-| `RATE_RETRIES`           | `4`                      | Retries per rating batch after a failed attempt    |
+| `RATE_RETRIES`           | `4`                      | Retries per rating batch or grouping call          |
 | `DATA_DIR`               | `<repo>/data`            | Where job output and logs are written              |
 
 ## Ollama server
@@ -71,6 +71,19 @@ docker compose up -d --build api   # only needed if api/ or frontend/ changed
 
 The job picks up code and prompt changes on its next run; no rebuild.
 
+## Tuning the prompts
+
+Re-run rating, grouping and the report on a saved `news.json` to compare prompt changes on the same stories. This needs Ollama, does not fetch feeds, and writes to `data/replay/` instead of the live files:
+
+```bash
+./.conda/bin/python -m jobs.replay --input data/news.json
+./.conda/bin/python -m jobs.replay --input data/news.json --now 2026-12-17T08:00   # simulate a premarket run (US Eastern)
+```
+
+`picks.json` shows the stories the report was written from, with topic, direction and priority. The job prints the same list to its log.
+
+`research/rss_feed_research.md` is a standalone brief for researching better RSS feeds.
+
 ## Local development
 
 ```bash
@@ -81,5 +94,7 @@ The job picks up code and prompt changes on its next run; no rebuild.
 
 ## Notes
 
-- If the model returns malformed or wrong-length ratings for a batch, that batch is retried up to `RATE_RETRIES` times and then given default ratings (priority 0) rather than failing the job.
+- Each rating must repeat the id and title of its story, because the model sometimes returns a batch in a different order. Ratings that are invalid or don't match their story are retried up to `RATE_RETRIES` times; only stories still unrated then get default ratings (priority 0).
+- The report uses at most 2 stories per topic. On weekdays, up to 4 of its 20 places are held for stories about actual price moves. These limits are constants at the top of `jobs/job.py`.
+- The report adapts to the US trading day (weekend, premarket, open, after the close). Market holidays are not detected.
 - `jobs/readnews.py` logs each fetch to `data/news_logs.jsonl` and tracks `data/current_newsID.json` (alongside the API JSON files).

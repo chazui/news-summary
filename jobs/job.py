@@ -1,7 +1,11 @@
 import json
 import os
+import re
 import sys
+from datetime import datetime, time, timezone
+from difflib import SequenceMatcher
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import ollama
 from dotenv import load_dotenv
@@ -23,21 +27,50 @@ DATA_DIR = Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parent.pa
 _here = Path(__file__).parent
 PROMPTS_DIR = _here / "prompts" if (_here / "prompts").is_dir() else _here.parent / "prompts"
 
-DEFAULT_RATING = {"priority": 0, "breadth": "none", "rationale": ""}
+EASTERN = ZoneInfo("America/New_York")
+BREADTHS = ["none", "company", "industry", "national", "global"]
+DIRECTIONS = ["positive", "negative", "mixed", "unclear"]
 
+GROUP_CANDIDATES = 80   # top-rated stories considered for the report
+REPORT_STORIES = 20     # stories the report is written from
+MAX_PER_TOPIC = 2       # so one subject can't crowd out the rest
+MARKET_MOVE_PLACES = 4  # weekday places held for stories about actual price moves
+
+DEFAULT_RATING = {
+    "priority": 0,
+    "breadth": "none",
+    "direction": "unclear",
+    "market_move": False,
+    "rationale": "",
+}
+
+# The model fills fields in this order: it identifies the story, then reasons, then scores.
 RATING_SCHEMA = {
     "type": "array",
     "items": {
         "type": "object",
         "properties": {
-            "priority": {"type": "integer"},
-            "breadth": {
-                "type": "string",
-                "enum": ["none", "company", "industry", "national", "global"],
-            },
+            "id": {"type": "integer"},
+            "title": {"type": "string"},
             "rationale": {"type": "string"},
+            "direction": {"type": "string", "enum": DIRECTIONS},
+            "breadth": {"type": "string", "enum": BREADTHS},
+            "market_move": {"type": "boolean"},
+            "priority": {"type": "integer"},
         },
-        "required": ["priority", "breadth", "rationale"],
+        "required": ["id", "title", "rationale", "direction", "breadth", "market_move", "priority"],
+    },
+}
+
+GROUP_SCHEMA = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "topic": {"type": "string"},
+            "ids": {"type": "array", "items": {"type": "integer"}},
+        },
+        "required": ["topic", "ids"],
     },
 }
 
@@ -62,26 +95,73 @@ def generate(system: str, user: str, schema: dict | None = None) -> str:
     return response["response"]
 
 
-def parse_ratings(text: str, expected: int) -> list[dict]:
-    """Parse a rating array; raise ValueError unless it is a list of `expected` dicts."""
-    ratings = json.loads(text)
-    if not isinstance(ratings, list) or len(ratings) != expected:
-        raise ValueError(f"expected list of {expected} ratings")
-    if not all(isinstance(r, dict) for r in ratings):
-        raise ValueError("ratings must be objects")
+def title_match(a: str, b: str) -> float:
+    """Similarity of two titles, 0 to 1, ignoring case and punctuation."""
+    a, b = (re.sub(r"[^a-z0-9]+", " ", t.lower()).strip() for t in (a, b))
+    if a == b:
+        return 1.0
+    if min(len(a), len(b)) >= 20 and (a.startswith(b) or b.startswith(a)):
+        return 0.99  # truncated copy
+    return SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
+def clean_rating(item) -> dict | None:
+    """Return just the rating fields, or None if any is missing or invalid."""
+    if not isinstance(item, dict):
+        return None
+    rating = {k: item.get(k) for k in DEFAULT_RATING}
+    if (type(rating["priority"]) is not int
+            or rating["breadth"] not in BREADTHS
+            or rating["direction"] not in DIRECTIONS
+            or type(rating["market_move"]) is not bool
+            or not isinstance(rating["rationale"], str)):
+        return None
+    rating["priority"] = max(0, min(100, rating["priority"]))
+    return rating
+
+
+def parse_ratings(text: str, stories: dict[int, dict]) -> dict[int, dict]:
+    """Return the valid ratings by story id.
+
+    The model can shuffle its answers while still numbering them in order, so a
+    rating counts only if the title it echoes matches the story with that id, and
+    matches no other story in the batch better.
+    """
+    items = json.loads(text)
+    if not isinstance(items, list):
+        raise ValueError("expected a list of ratings")
+    ratings = {}
+    for item in items:
+        rating = clean_rating(item)
+        if rating is None:
+            continue
+        scores = {i: title_match(str(item.get("title", "")), str(story.get("title", "")))
+                  for i, story in stories.items()}
+        own = scores.get(item.get("id"), 0)
+        if own >= 0.8 and own == max(scores.values()):
+            ratings.setdefault(item["id"], rating)
     return ratings
 
 
 def rate_chunk(chunk: list[dict], system_prompt: str, retries: int = RATE_RETRIES) -> list[dict]:
+    """Rate a batch, retrying only the stories that did not get a valid rating."""
+    pending = dict(enumerate(chunk, 1))
+    ratings: dict[int, dict] = {}
     attempts = retries + 1
     for attempt in range(1, attempts + 1):
+        items = [{"id": i, **{k: story.get(k, "") for k in ("published", "title", "summary")}}
+                 for i, story in pending.items()]
         try:
-            text = generate(system_prompt, json.dumps(chunk), RATING_SCHEMA)
+            text = generate(system_prompt, json.dumps(items), RATING_SCHEMA)
             print(f"RAW RESPONSE: {text[:300]}")
-            return parse_ratings(text, len(chunk))
+            ratings.update(parse_ratings(text, pending))
         except Exception as e:
             print(f"Rating attempt {attempt}/{attempts} failed: {e}")
-    return [dict(DEFAULT_RATING) for _ in chunk]
+        pending = {i: story for i, story in pending.items() if i not in ratings}
+        if not pending:
+            break
+        print(f"Rating attempt {attempt}/{attempts}: {len(pending)} of {len(chunk)} stories still unrated")
+    return [ratings.get(i) or dict(DEFAULT_RATING) for i in range(1, len(chunk) + 1)]
 
 
 def rate_all(entries: list[dict]) -> list[dict]:
@@ -91,33 +171,118 @@ def rate_all(entries: list[dict]) -> list[dict]:
         chunk = entries[i:i + RATE_BATCH_SIZE]
         print(f"Rating entries {i + 1}-{i + len(chunk)} of {len(entries)}...")
         for entry, rating in zip(chunk, rate_chunk(chunk, system_prompt)):
-            rated.append({**entry, **DEFAULT_RATING, **rating})
+            rated.append({**entry, **rating})
     return rated
 
 
+def published_at(entry: dict) -> datetime | None:
+    try:
+        return readnews._parse_published(entry)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def sort_entries(entries: list[dict]) -> list[dict]:
-    def key(x):
+    """Highest priority first; the newer story wins a tie."""
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    return sorted(entries, key=lambda x: (x["priority"], published_at(x) or oldest), reverse=True)
+
+
+def market_period(now: datetime) -> str:
+    """Where `now` falls in the US stock trading week (holidays are not detected)."""
+    now = now.astimezone(EASTERN)
+    if now.weekday() >= 5:
+        return "weekend"
+    if now.time() < time(9, 30):
+        return "pre_market"
+    if now.time() < time(16, 0):
+        return "open"
+    return "after_close"
+
+
+def group_topics(candidates: list[dict], retries: int = RATE_RETRIES) -> list[str]:
+    """Return a topic for each story. Any story left ungrouped is its own topic."""
+    topics: dict[int, str] = {}
+    items = [{"id": i, "title": story.get("title", "")} for i, story in enumerate(candidates, 1)]
+    for attempt in range(1, retries + 2):
+        if not items:
+            break
         try:
-            return int(x.get("priority", 0))
-        except (TypeError, ValueError):
-            return 0
-    return sorted(entries, key=key, reverse=True)
+            groups = json.loads(generate(load_prompt("group_stories"), json.dumps(items), GROUP_SCHEMA))
+            found: dict[int, str] = {}
+            for group in groups:
+                for i in group["ids"]:
+                    if 1 <= i <= len(candidates):
+                        found.setdefault(i, group["topic"].strip())
+            if not found:
+                raise ValueError("no stories were grouped")
+            topics = found
+            break
+        except Exception as e:
+            print(f"Grouping attempt {attempt}/{retries + 1} failed: {e}")
+    return [topics.get(i) or story.get("title") or f"story {i}"
+            for i, story in enumerate(candidates, 1)]
 
 
-def summarize(entries: list[dict], top_n: int = 20) -> str:
-    candidates = entries[:top_n]  # already sorted by priority descending
-    if not candidates:
+def pick_stories(candidates: list[dict], topics: list[str], period: str) -> list[dict]:
+    """Choose the report's stories from candidates sorted by priority."""
+    used: dict[str, int] = {}
+    picked: list[int] = []
+
+    def take(indexes, limit):
+        for i in indexes:
+            if len(picked) >= limit:
+                return
+            topic = topics[i].lower()
+            if i not in picked and used.get(topic, 0) < MAX_PER_TOPIC:
+                used[topic] = used.get(topic, 0) + 1
+                picked.append(i)
+
+    if period != "weekend":
+        take([i for i, s in enumerate(candidates) if s["market_move"]], MARKET_MOVE_PLACES)
+    take(range(len(candidates)), REPORT_STORIES)
+    return [{**candidates[i], "topic": topics[i]} for i in sorted(picked)]
+
+
+def summarize(picks: list[dict], now: datetime) -> str:
+    if not picks:
         return "No stories available for summarization."
-    return generate(load_prompt("summarize"), json.dumps(candidates))
+
+    def eastern(moment):
+        return moment.astimezone(EASTERN).strftime("%a, %d %b %Y %H:%M %Z")
+
+    stories = []
+    for pick in picks:
+        published = published_at(pick)
+        story = {k: v for k, v in pick.items() if k != "category"}
+        stories.append({**story, "published": eastern(published) if published else pick.get("published", "")})
+    briefing = {"now": eastern(now), "market_period": market_period(now), "stories": stories}
+    return generate(load_prompt("summarize"), json.dumps(briefing))
 
 
-def write_data(data: str, name: str):
-    """Atomically write to DATA_DIR so the API never reads a partial file."""
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = DATA_DIR / f"{name}.tmp"
+def process(entries: list[dict], now: datetime) -> tuple[list[dict], list[dict], str]:
+    """Rate, sort, pick and summarize. Returns (all rated stories, report's stories, report)."""
+    print(f"Rating {len(entries)} entries...")
+    rated = sort_entries(rate_all(entries))
+
+    print("Grouping stories by topic...")
+    candidates = rated[:GROUP_CANDIDATES]
+    picks = pick_stories(candidates, group_topics(candidates), market_period(now))
+    for pick in picks:
+        move = " [market move]" if pick["market_move"] else ""
+        print(f"  P{pick['priority']} {pick['direction']}{move} | {pick['topic']} | {pick.get('title', '')}")
+
+    print("Generating report...")
+    return rated, picks, summarize(picks, now)
+
+
+def write_data(data: str, name: str, directory: Path = DATA_DIR):
+    """Atomically write to the data directory so the API never reads a partial file."""
+    directory.mkdir(parents=True, exist_ok=True)
+    tmp = directory / f"{name}.tmp"
     tmp.write_text(data, encoding="utf-8")
-    os.replace(tmp, DATA_DIR / name)
-    print(f"Wrote {DATA_DIR / name}")
+    os.replace(tmp, directory / name)
+    print(f"Wrote {directory / name}")
 
 
 def run():
@@ -125,17 +290,10 @@ def run():
     raw_json = readnews.run()
     entries = json.loads(raw_json)
 
-    print(f"Rating {len(entries)} entries...")
-    rated = rate_all(entries)
-
-    print("Sorting by priority...")
-    sorted_entries = sort_entries(rated)
-
-    print("Generating report...")
-    report = summarize(sorted_entries)
+    rated, _, report = process(entries, datetime.now(timezone.utc))
 
     print("Writing data...")
-    write_data(json.dumps(sorted_entries, allow_nan=False), "news.json")
+    write_data(json.dumps(rated, allow_nan=False), "news.json")
     write_data(json.dumps({"report": report}), "report.json")
 
     print("Done.")

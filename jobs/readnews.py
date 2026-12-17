@@ -83,7 +83,7 @@ def combine_RSS_df(url_dict):
               for category, urls in url_dict.items()
               for url in urls]
     concat_feed = pd.concat(frames, ignore_index=True)
-    concat_feed = concat_feed.astype(str).apply(lambda x: x.str.strip())
+    concat_feed = concat_feed.fillna('').astype(str).apply(lambda x: x.str.strip())
     final_feed = concat_feed.drop_duplicates(subset=['title'])
     final_feed = final_feed[final_feed.apply(filterRecentRSSEntries, axis=1, hour_amt=48)]
     return final_feed

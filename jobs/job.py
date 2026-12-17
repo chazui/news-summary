@@ -135,7 +135,7 @@ def run():
     report = summarize(sorted_entries)
 
     print("Writing data...")
-    write_data(json.dumps(sorted_entries), "news.json")
+    write_data(json.dumps(sorted_entries, allow_nan=False), "news.json")
     write_data(json.dumps({"report": report}), "report.json")
 
     print("Done.")

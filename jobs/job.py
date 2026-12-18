@@ -1,3 +1,4 @@
+import html
 import json
 import os
 import re
@@ -26,6 +27,8 @@ DATA_DIR = Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parent.pa
 # In the container prompts/ sits next to job.py; locally it is at the repo root.
 _here = Path(__file__).parent
 PROMPTS_DIR = _here / "prompts" if (_here / "prompts").is_dir() else _here.parent / "prompts"
+FRONTEND_DIR = Path(os.environ.get("FRONTEND_DIR") or _here.resolve().parent / "frontend")
+R2_ENV_VARS = ("CLOUDFLARE_S3_ENDPOINT", "CLOUDFLARE_ACCESS_KEY_ID", "CLOUDFLARE_SECRET")
 
 EASTERN = ZoneInfo("America/New_York")
 BREADTHS = ["none", "company", "industry", "national", "global"]
@@ -285,6 +288,89 @@ def write_data(data: str, name: str, directory: Path = DATA_DIR):
     print(f"Wrote {directory / name}")
 
 
+BREADTH_CLASSES = {"global", "national", "industry", "company", "none"}
+
+
+def simple_markdown(text: str) -> str:
+    """Python copy of simpleMarkdown() in frontend/index.html; keep the two in step."""
+    for pattern, repl in [
+        (r"^#### (.+)$", r"<h4>\1</h4>"),
+        (r"^### (.+)$", r"<h3>\1</h3>"),
+        (r"^## (.+)$", r"<h2>\1</h2>"),
+        (r"^# (.+)$", r"<h1>\1</h1>"),
+    ]:
+        text = re.sub(pattern, repl, text, flags=re.M)
+    text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(r"\*(.+?)\*", r"<em>\1</em>", text)
+    text = re.sub(r"^- (.+)$", r"<li>\1</li>", text, flags=re.M)
+    text = re.sub(r"(<li>[\s\S]+?</li>)(\n(?!<li>)|\Z)", r"<ul>\1</ul>", text)
+    text = re.sub(r"\n{2,}", "</p><p>", text)
+    return text.replace("\n", " ").strip()
+
+
+def render_story(story: dict) -> str:
+    """One story, in the markup renderStories() builds in frontend/index.html."""
+    def esc(value) -> str:
+        return html.escape(str(value), quote=True)
+
+    breadth = story.get("breadth")
+    badge = f"breadth-{breadth}" if breadth in BREADTH_CLASSES else "breadth-none"
+    published = published_at(story)
+    shown = (published.astimezone(EASTERN).strftime("%a, %d %b %Y %H:%M:%S %Z")
+             if published else story.get("published") or "")
+    priority = story.get("priority")
+    rationale = story.get("rationale")
+    return f"""
+          <article>
+          <div class="article-meta">
+            <span class="priority-score">P{esc(priority if priority is not None else '--')}</span>
+            <span class="breadth-badge {badge}">{esc(breadth or 'unknown')}</span>
+          </div>
+          <h3>{esc(story.get('title') or '')}</h3>
+          <time>{esc(shown)}</time>
+          <p class="summary">{esc(story.get('summary') or '')}</p>
+          {f'<p class="rationale">{esc(rationale)}</p>' if rationale else ''}
+          </article>"""
+
+
+def render_html(stories: list[dict], report: str) -> str:
+    """The frontend's Home view as a static page with no scripts."""
+    page = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
+
+    def swap(old: str, new: str, count: int = 1) -> None:
+        nonlocal page
+        if page.count(old) != count:
+            raise ValueError(f"frontend/index.html no longer contains {old!r}")
+        page = page.replace(old, new)
+
+    page = re.sub(r"\s*<script>.*?</script>", "", page, flags=re.S)
+    page = re.sub(r'\s*<div id="nav-buttons">.*?</div>', "", page, flags=re.S)
+    swap("padding-top: 7rem;", "padding-top: 4.5rem;")  # the navbar has no button row now
+
+    swap('<div id="report-body" class="loading"><p>Loading report...</p></div>',
+         f'<div id="report-body">{simple_markdown(report or "No report available.")}</div>')
+    swap('<div id="news-status"></div>', f'<div id="news-status">{len(stories)} stories</div>')
+    if stories:
+        articles = f'<div id="news-container">{"".join(render_story(s) for s in stories)}\n        </div>'
+    else:
+        articles = '<div id="news-container" class="loading">No stories in this category.</div>'
+    swap('<div id="news-container" class="loading">Loading stories...</div>', articles)
+    return page
+
+
+def publish_page() -> None:
+    """Upload data/index.html to R2. Skipped when the credentials are not set."""
+    missing = [name for name in R2_ENV_VARS if not os.environ.get(name)]
+    if missing:
+        print(f"Skipping R2 upload: {', '.join(missing)} not set")
+        return
+    try:
+        from jobs import push_to_r2
+        push_to_r2.push(DATA_DIR / "index.html")
+    except Exception as e:
+        print(f"R2 upload failed: {e}")
+
+
 def run():
     print("Fetching feeds...")
     raw_json = readnews.run()
@@ -295,6 +381,10 @@ def run():
     print("Writing data...")
     write_data(json.dumps(rated, allow_nan=False), "news.json")
     write_data(json.dumps({"report": report}), "report.json")
+    write_data(render_html(rated, report), "index.html")
+
+    print("Uploading page...")
+    publish_page()
 
     print("Done.")
 
